@@ -43,3 +43,14 @@ export async function searchMemories(text) {
   const { data } = await api.post("/memories/search", { text });
   return data;
 }
+export async function transcribeAudio(blob, language = "en") {
+  const form = new FormData();
+  const ext = (blob.type.includes("webm") ? "webm" : blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm");
+  form.append("audio", blob, `recording.${ext}`);
+  form.append("language", language);
+  const { data } = await api.post("/transcribe", form, {
+    headers: { "Content-Type": "multipart/form-data" },
+    timeout: 60000,
+  });
+  return data.text || "";
+}

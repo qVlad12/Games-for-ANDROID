@@ -1,7 +1,7 @@
 import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Mic, MicOff, Settings, MessageSquare, Plus, Trash2, ScreenShare, Brain, Send, X, Power, Keyboard,
+  Mic, MicOff, Settings, MessageSquare, Plus, Trash2, ScreenShare, Brain, Send, Power, Keyboard, Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
@@ -14,11 +14,11 @@ import { MemoryDialog } from "../components/MemoryDialog";
 import { FloatingPopup } from "../components/FloatingPopup";
 import { ScreenConfirmDialog, MemoryApprovalToast } from "../components/Dialogs";
 import { Markdown } from "../components/Markdown";
-import { useSpeech } from "../hooks/useSpeech";
+import { useVoiceRecorder, useTTS, useWakeWord } from "../hooks/useVoice";
 import { captureScreenshot } from "../lib/screen";
 import {
   createSession, listSessions, deleteSession, getMessages,
-  sendChat, detectScreenIntent, createMemory, searchMemories,
+  sendChat, detectScreenIntent, createMemory, searchMemories, transcribeAudio,
 } from "../lib/api";
 
 const DEFAULT_SETTINGS = {
@@ -48,37 +48,67 @@ export default function JarvisHome() {
   const [messages, setMessages] = React.useState([]);
   const [composer, setComposer] = React.useState("");
   const [thinking, setThinking] = React.useState(false);
+  const [transcribing, setTranscribing] = React.useState(false);
   const [popupOpen, setPopupOpen] = React.useState(false);
   const [popupResponse, setPopupResponse] = React.useState("");
   const [popupShot, setPopupShot] = React.useState(null);
-  const [voiceMode, setVoiceMode] = React.useState(false); // hides UI when active
-  const [wakeArmed, setWakeArmed] = React.useState(false);
+  const [voiceMode, setVoiceMode] = React.useState(false);
   const [showSettings, setShowSettings] = React.useState(false);
   const [showMemories, setShowMemories] = React.useState(false);
-  const [confirmScreen, setConfirmScreen] = React.useState(null); // { text }
-  const [memoryToast, setMemoryToast] = React.useState(null); // { content }
+  const [confirmScreen, setConfirmScreen] = React.useState(null);
+  const [memoryToast, setMemoryToast] = React.useState(null);
   const [pendingShot, setPendingShot] = React.useState(null);
-  const onSpeechError = React.useCallback((code, message) => {
-    const map = {
-      "not-allowed": "Microphone permission denied. Click the lock icon in the URL bar → Microphone → Allow, then reload.",
-      "service-not-allowed": "Browser blocked speech recognition. Try Chrome or Edge over HTTPS.",
-      "audio-capture": "No microphone detected. Check your audio input device.",
-      "not-supported": "Speech recognition isn't supported here. Use Chrome or Edge.",
-      "no-speech": "I didn't hear anything. Try again.",
-      "network": "Network error reaching the speech service. Check your connection.",
-      "aborted": null, // silent
-    };
-    const msg = map[code];
-    if (msg === null) return;
-    toast.error(msg || `Speech error: ${code}${message ? " — " + message : ""}`);
-  }, []);
-  const speech = useSpeech({ onError: onSpeechError });
+  const [inIframe, setInIframe] = React.useState(false);
   const scrollRef = React.useRef(null);
+  const tts = useTTS();
+
+  const handleRecordingStop = React.useCallback(async ({ blob, duration }) => {
+    if (!blob || duration < 400) {
+      toast("No audio captured — try again");
+      return;
+    }
+    setTranscribing(true);
+    try {
+      const text = await transcribeAudio(
+        blob,
+        "en",
+      );
+      setTranscribing(false);
+      if (!text || !text.trim()) {
+        toast("I didn't catch that. Try again?");
+        return;
+      }
+      await submitText(text);
+    } catch (e) {
+      setTranscribing(false);
+      const detail = e?.response?.data?.detail || e.message || "Transcription failed";
+      toast.error(detail);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const recorder = useVoiceRecorder({ onStop: handleRecordingStop, silenceMs: 1600, minMs: 700, maxMs: 30000 });
+
+  // Wake word (browser SpeechRecognition for keyword detection only)
+  useWakeWord({
+    wakeWord: settings.wakeWord,
+    enabled: voiceMode && !recorder.recording && !transcribing && !thinking,
+    onWake: () => {
+      tts.speak("Yes?");
+      // Start recording immediately; recorder will transcribe via Whisper
+      setTimeout(() => recorder.start(), 600);
+    },
+  });
 
   // Persist settings
+  React.useEffect(() => { localStorage.setItem("jarvis_settings", JSON.stringify(settings)); }, [settings]);
+
+  // Iframe detection
   React.useEffect(() => {
-    localStorage.setItem("jarvis_settings", JSON.stringify(settings));
-  }, [settings]);
+    try {
+      if (window.self !== window.top) setInIframe(true);
+    } catch { setInIframe(true); }
+  }, []);
 
   // Initial load
   React.useEffect(() => {
@@ -91,14 +121,13 @@ export default function JarvisHome() {
         }
         setSessions(data);
         setActiveId(data[0].id);
-      } catch (e) {
+      } catch {
         toast.error("Backend not reachable");
       }
     })();
     // eslint-disable-next-line
   }, []);
 
-  // Load messages for active session
   React.useEffect(() => {
     if (!activeId) return;
     (async () => {
@@ -109,37 +138,23 @@ export default function JarvisHome() {
     })();
   }, [activeId]);
 
-  // Auto scroll
   React.useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, thinking]);
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [messages, thinking, transcribing]);
 
-  // Detect iframe context (preview-in-editor may block microphone)
-  const [inIframe, setInIframe] = React.useState(false);
-  React.useEffect(() => {
-    try {
-      if (window.self !== window.top) {
-        setInIframe(true);
-        // eslint-disable-next-line no-console
-        console.warn("[Jarvis] Running inside an iframe — microphone may be blocked. Open the preview in a new tab for voice features.");
-      }
-    } catch {
-      setInIframe(true);
-    }
-  }, []);
-
-  const openInNewTab = () => {
-    window.open(window.location.href, "_blank", "noopener");
-  };
-
-  const orbState = thinking ? "thinking" : speech.speaking ? "speaking" : speech.listening ? "listening" : "idle";
+  const orbState = thinking || transcribing
+    ? "thinking"
+    : tts.speaking
+      ? "speaking"
+      : recorder.recording
+        ? "listening"
+        : "idle";
 
   const newSession = async () => {
     const s = await createSession(personality, "New conversation");
     setSessions((prev) => [s, ...prev]);
     setActiveId(s.id);
+    setMessages([]);
   };
 
   const removeSession = async (id) => {
@@ -153,16 +168,14 @@ export default function JarvisHome() {
   };
 
   const speakIfEnabled = (text) => {
-    if (settings.speakResponses && text) speech.speak(text);
+    if (settings.speakResponses && text) tts.speak(text);
   };
 
-  // Core: send a message
   const submitText = async (rawText, opts = {}) => {
     const text = (rawText || "").trim();
     if (!text || !activeId) return;
     setComposer("");
 
-    // 1. Decide if screen needed (unless user already attached one)
     let imageBase64 = opts.imageBase64 || null;
     let screenshotPreview = opts.screenshotPreview || null;
 
@@ -170,9 +183,7 @@ export default function JarvisHome() {
       try {
         const needs = await detectScreenIntent(text);
         if (needs) {
-          // ask permission via dialog
           setConfirmScreen({ text });
-          // Stash composer text in pending state — wait for user choice via callback
           setPendingShot({ text });
           return;
         }
@@ -185,7 +196,6 @@ export default function JarvisHome() {
   const actuallySend = async (text, imageBase64, screenshotPreview) => {
     setThinking(true);
 
-    // optimistic add
     const tempUser = {
       id: "tmp-" + Date.now(),
       role: "user",
@@ -196,7 +206,6 @@ export default function JarvisHome() {
     setMessages((m) => [...m, tempUser]);
 
     try {
-      // Memory retrieval
       let memories = null;
       if (settings.memoryEnabled) {
         try {
@@ -226,18 +235,15 @@ export default function JarvisHome() {
       };
       setMessages((m) => [...m, assistantMsg]);
 
-      // Speak
       const voicePart = data.voice || data.text;
       speakIfEnabled(voicePart);
 
-      // Popup if complex
       if (data.has_code_or_long || imageBase64) {
         setPopupResponse(data.detail || data.text);
         setPopupShot(screenshotPreview || null);
         setPopupOpen(true);
       }
 
-      // Memory hint
       if (looksLikeMemoryWorthy(text)) {
         const candidate = extractMemoryCandidate(text);
         if (candidate) setMemoryToast({ content: candidate });
@@ -258,10 +264,9 @@ export default function JarvisHome() {
       const { dataUrl, base64 } = await captureScreenshot();
       setPendingShot(null);
       await actuallySend(ctx.text, base64, dataUrl);
-    } catch (e) {
+    } catch {
       toast.error("Screen capture cancelled or failed");
       setPendingShot(null);
-      // proceed without image
       await actuallySend(ctx.text, null, null);
     }
   };
@@ -273,151 +278,97 @@ export default function JarvisHome() {
     if (ctx) await actuallySend(ctx.text, null, null);
   };
 
-  // Manual screen attach button
   const manualAttachScreen = async () => {
     try {
       const { dataUrl, base64 } = await captureScreenshot();
       const text = composer.trim() || "Look at this screen and explain what you see.";
       setComposer("");
       await actuallySend(text, base64, dataUrl);
-    } catch (e) {
+    } catch {
       toast.error("Screen capture cancelled");
     }
   };
 
-  // Voice: wake word logic
-  const handleVoiceFinal = React.useCallback(async (finalText) => {
-    if (!finalText) return;
-    const lower = finalText.toLowerCase();
-    const wake = (settings.wakeWord || "jarvis").toLowerCase();
-    if (wakeArmed) {
-      // armed: send the captured query and disarm
-      setWakeArmed(false);
-      // Stop continuous listening to capture cleanly
-      speech.stop();
-      submitText(finalText);
-    } else {
-      // listen for wake word
-      if (lower.includes(wake)) {
-        // Anything after wake word counts as the query
-        const idx = lower.indexOf(wake);
-        const tail = finalText.slice(idx + wake.length).trim().replace(/^[,.\s!?]+/, "");
-        if (tail.length >= 2) {
-          // user said wake word + question in same breath
-          speech.stop();
-          submitText(tail);
-        } else {
-          // arm: prompt user
-          setWakeArmed(true);
-          speech.speak("Yes?");
-          toast("Listening…", { duration: 1500 });
-        }
-      }
+  // Push-to-talk: orb / mic click
+  const orbPushToTalk = async () => {
+    if (tts.speaking) { tts.cancel(); return; }
+    if (transcribing || thinking) return;
+    if (recorder.recording) {
+      recorder.stop();
+      return;
     }
-  }, [settings.wakeWord, wakeArmed, speech]); // eslint-disable-line
+    const ok = await recorder.start();
+    if (!ok && recorder.error) {
+      const err = recorder.error;
+      const map = {
+        "not-allowed": "Microphone permission denied. Click the lock icon → Microphone → Allow, then reload.",
+        "NotAllowedError": "Microphone permission denied. Click the lock icon → Microphone → Allow, then reload.",
+        "not-supported": "Your browser doesn't support audio recording. Use Chrome or Edge.",
+        "NotFoundError": "No microphone detected. Check your audio device.",
+      };
+      toast.error(map[err.code] || err.message || "Could not start microphone");
+    }
+  };
 
-  // Toggle voice mode (continuous wake-word listening)
-  const toggleVoiceMode = async () => {
-    if (!speech.supported) {
-      toast.error("Speech recognition not supported in this browser. Try Chrome or Edge.");
+  const toggleVoiceMode = () => {
+    if (!recorder.supported) {
+      toast.error("Audio recording not supported in this browser. Use Chrome or Edge.");
       return;
     }
     if (voiceMode) {
-      speech.stop();
       setVoiceMode(false);
-      setWakeArmed(false);
+      if (recorder.recording) recorder.cancel();
       return;
     }
-    const ok = await speech.startContinuous(handleVoiceFinal);
-    if (ok) {
-      setVoiceMode(true);
-      toast(`Listening for "${settings.wakeWord}"`, { duration: 2000 });
-    }
+    setVoiceMode(true);
+    toast(`Voice mode ON — say "${settings.wakeWord}"`, { duration: 2500 });
   };
 
-  // Push-to-talk: orb click to talk once
-  const orbPushToTalk = async () => {
-    if (speech.speaking) {
-      speech.cancelSpeak();
-      return;
-    }
-    if (speech.listening) {
-      speech.stop();
-      return;
-    }
-    if (!speech.supported) {
-      toast.error("Speech recognition not supported. Use Chrome or Edge.");
-      return;
-    }
-    const ok = await speech.start((finalText) => {
-      speech.stop();
-      submitText(finalText);
-    });
-    if (ok) {
-      toast("Listening… speak now", { duration: 1500 });
-    }
-  };
-
-  // Save memory candidate
   const saveCandidateMemory = async () => {
     if (!memoryToast) return;
-    try {
-      await createMemory(memoryToast.content);
-      toast.success("Saved to memory");
-    } catch {
-      toast.error("Failed to save memory");
-    } finally {
-      setMemoryToast(null);
-    }
+    try { await createMemory(memoryToast.content); toast.success("Saved to memory"); }
+    catch { toast.error("Failed to save memory"); }
+    finally { setMemoryToast(null); }
   };
 
-  // Save the popup response itself as memory
   const savePopupResponseMemory = async () => {
     const content = (popupResponse || "").slice(0, 500);
     if (!content) return;
-    try {
-      await createMemory(content, ["from-response"]);
-      toast.success("Saved response to memory");
-    } catch {
-      toast.error("Failed to save");
-    }
+    try { await createMemory(content, ["from-response"]); toast.success("Saved response to memory"); }
+    catch { toast.error("Failed to save"); }
   };
+
+  const openInNewTab = () => window.open(window.location.href, "_blank", "noopener");
+
+  const vuPct = Math.round(recorder.level * 100);
 
   // ============ UI ============
   return (
     <div className="App min-h-screen text-white relative" data-testid="jarvis-home">
-      {/* Iframe warning banner */}
       {inIframe && (
         <div
           className="fixed top-0 inset-x-0 z-[70] bg-[#FFD60A] text-black px-4 py-2 flex items-center justify-center gap-3 text-xs font-mono tracking-wider"
           data-testid="iframe-warning-banner"
         >
           <span>VOICE FEATURES ARE BLOCKED IN PREVIEW-IN-EDITOR. OPEN IN A NEW TAB FOR MIC ACCESS.</span>
-          <button
-            onClick={openInNewTab}
-            className="underline font-bold hover:no-underline"
-            data-testid="open-in-new-tab"
-          >
+          <button onClick={openInNewTab} className="underline font-bold hover:no-underline" data-testid="open-in-new-tab">
             OPEN IN NEW TAB →
           </button>
         </div>
       )}
 
-      {/* Voice-only mode: hides chat UI */}
+      {/* Voice-only mode overlay */}
       <AnimatePresence>
         {voiceMode && (
           <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-black/95 backdrop-blur-md"
             data-testid="voice-mode-overlay"
           >
             <div className="absolute top-6 left-6 label-mono">JARVIS // VOICE MODE</div>
-            <div className="absolute top-6 right-6 flex gap-2">
+            <div className="absolute top-6 right-6">
               <Button
-                variant="ghost"
-                onClick={toggleVoiceMode}
+                variant="ghost" onClick={toggleVoiceMode}
                 className="text-zinc-300 hover:text-white hover:bg-white/5 font-mono text-xs tracking-wider"
                 data-testid="exit-voice-mode"
               >
@@ -425,14 +376,17 @@ export default function JarvisHome() {
               </Button>
             </div>
             <VoiceOrb state={orbState} size={280} onClick={orbPushToTalk} dataTestId="voice-mode-orb" />
-            <div className="mt-10 text-center max-w-md">
+            <div className="mt-10 text-center max-w-md w-full px-6">
               <div className="label-mono mb-2">
-                {wakeArmed ? "ARMED — SPEAK NOW" : `SAY "${(settings.wakeWord || "jarvis").toUpperCase()}"`}
+                {recorder.recording
+                  ? "RECORDING — SPEAK NOW"
+                  : transcribing
+                    ? "TRANSCRIBING…"
+                    : thinking
+                      ? "THINKING…"
+                      : `SAY "${(settings.wakeWord || "jarvis").toUpperCase()}" OR TAP THE ORB`}
               </div>
-              <div className="text-zinc-400 text-sm min-h-[3em]">
-                {speech.interim ? <span className="text-white">{speech.interim}</span> : null}
-                {!speech.interim && speech.listening && <span><span className="live-dot mr-2" />listening…</span>}
-              </div>
+              {recorder.recording && <VuMeter level={recorder.level} />}
             </div>
           </motion.div>
         )}
@@ -451,18 +405,14 @@ export default function JarvisHome() {
           <div className="flex items-center gap-3">
             <PersonalitySwitcher value={personality} onChange={setPersonality} />
             <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setShowMemories(true)}
+              variant="ghost" size="sm" onClick={() => setShowMemories(true)}
               className="text-zinc-300 hover:text-white hover:bg-white/5 font-mono text-xs tracking-wider"
               data-testid="open-memory-vault"
             >
               <Brain size={14} className="mr-1" /> MEMORY
             </Button>
             <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setShowSettings(true)}
+              variant="ghost" size="sm" onClick={() => setShowSettings(true)}
               className="text-zinc-300 hover:text-white hover:bg-white/5 font-mono text-xs tracking-wider"
               data-testid="open-settings"
             >
@@ -474,7 +424,6 @@ export default function JarvisHome() {
 
       {/* Main grid */}
       <div className="flex h-[calc(100vh-65px)]">
-        {/* Sidebar */}
         <aside className="w-64 border-r border-white/[0.06] hidden md:flex flex-col">
           <div className="p-3">
             <Button
@@ -513,9 +462,7 @@ export default function JarvisHome() {
           </ScrollArea>
         </aside>
 
-        {/* Chat area */}
         <main className="flex-1 flex flex-col">
-          {/* Big orb hero shown when conversation empty */}
           {messages.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center px-6">
               <VoiceOrb state={orbState} onClick={orbPushToTalk} dataTestId="hero-orb" />
@@ -525,7 +472,7 @@ export default function JarvisHome() {
                   How can I help?
                 </h1>
                 <p className="text-zinc-400 text-sm max-w-md mx-auto">
-                  Click the orb to talk, type below, or press the voice icon for hands-free wake word.
+                  Click the orb or the mic to talk — recording stops automatically after a moment of silence.
                 </p>
               </div>
             </div>
@@ -533,12 +480,11 @@ export default function JarvisHome() {
             <div className="flex-1 overflow-hidden">
               <div ref={scrollRef} className="h-full overflow-y-auto px-4 md:px-10 py-8">
                 <div className="max-w-3xl mx-auto space-y-6" data-testid="chat-messages">
-                  {messages.map((m) => (
-                    <ChatBubble key={m.id} m={m} />
-                  ))}
-                  {thinking && (
+                  {messages.map((m) => (<ChatBubble key={m.id} m={m} />))}
+                  {(thinking || transcribing) && (
                     <div className="flex items-center gap-2 text-zinc-500 font-mono text-xs">
-                      <span className="live-dot" /> processing…
+                      <Loader2 size={14} className="animate-spin text-[#FFD60A]" />
+                      {transcribing ? "transcribing…" : "processing…"}
                     </div>
                   )}
                 </div>
@@ -549,14 +495,31 @@ export default function JarvisHome() {
           {/* Composer */}
           <div className="border-t border-white/[0.06] p-3 md:p-4">
             <div className="max-w-3xl mx-auto">
+              {recorder.recording && (
+                <div className="mb-2 px-2">
+                  <div className="flex items-center gap-3">
+                    <span className="live-dot" />
+                    <span className="label-mono text-[#FFD60A]">RECORDING — auto-stops on silence</span>
+                    <span className="ml-auto text-xs font-mono text-zinc-400" data-testid="vu-pct">{vuPct}%</span>
+                  </div>
+                  <VuMeter level={recorder.level} />
+                </div>
+              )}
+              {transcribing && (
+                <div className="mb-2 px-2 flex items-center gap-2">
+                  <Loader2 size={12} className="animate-spin text-[#FFD60A]" />
+                  <span className="label-mono text-[#FFD60A]">TRANSCRIBING via WHISPER</span>
+                </div>
+              )}
               <div className="flex items-end gap-2 glass rounded-xl p-2">
                 <button
                   onClick={orbPushToTalk}
-                  title={speech.listening ? "Stop" : "Talk"}
-                  className={`p-3 rounded-lg ${speech.listening ? "bg-[#FFD60A]/20 text-[#FFD60A]" : "text-zinc-300 hover:text-white hover:bg-white/5"}`}
+                  title={recorder.recording ? "Stop & send" : "Talk (push-to-talk)"}
+                  disabled={transcribing || thinking}
+                  className={`p-3 rounded-lg ${recorder.recording ? "bg-[#FFD60A]/20 text-[#FFD60A]" : "text-zinc-300 hover:text-white hover:bg-white/5"} disabled:opacity-50`}
                   data-testid="composer-mic-btn"
                 >
-                  {speech.listening ? <MicOff size={18} /> : <Mic size={18} />}
+                  {recorder.recording ? <MicOff size={18} /> : <Mic size={18} />}
                 </button>
                 <button
                   onClick={toggleVoiceMode}
@@ -574,24 +537,19 @@ export default function JarvisHome() {
                 >
                   <ScreenShare size={18} />
                 </button>
-                <div className="flex-1 flex items-center gap-2">
-                  {speech.listening && (
-                    <span className="live-dot" data-testid="listening-indicator" />
-                  )}
-                  <Input
-                    value={speech.listening ? (speech.interim || speech.transcript || "") : composer}
-                    onChange={(e) => setComposer(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        submitText(composer);
-                      }
-                    }}
-                    placeholder={speech.listening ? (speech.interim ? "" : "Listening… speak now") : "Ask anything, or press the mic"}
-                    className="flex-1 bg-transparent border-0 focus-visible:ring-0 text-white placeholder:text-zinc-500 text-base"
-                    data-testid="composer-input"
-                  />
-                </div>
+                <Input
+                  value={composer}
+                  onChange={(e) => setComposer(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      submitText(composer);
+                    }
+                  }}
+                  placeholder={recorder.recording ? "Recording…" : transcribing ? "Transcribing…" : "Ask anything, or press the mic"}
+                  className="flex-1 bg-transparent border-0 focus-visible:ring-0 text-white placeholder:text-zinc-500 text-base"
+                  data-testid="composer-input"
+                />
                 <Button
                   onClick={() => submitText(composer)}
                   disabled={!composer.trim() || thinking}
@@ -601,10 +559,10 @@ export default function JarvisHome() {
                   <Send size={14} className="mr-1" /> SEND
                 </Button>
               </div>
-              <div className="text-[10px] font-mono text-zinc-600 mt-2 px-2 tracking-[0.15em] flex items-center gap-3">
+              <div className="text-[10px] font-mono text-zinc-600 mt-2 px-2 tracking-[0.15em] flex items-center gap-3 flex-wrap">
                 <span><Keyboard size={10} className="inline mr-1" />ENTER to send</span>
                 <span>•</span>
-                <span>{settings.useOwnKey ? "USING OWN KEY" : "USING EMERGENT KEY"}</span>
+                <span>WHISPER STT + {settings.useOwnKey ? "OWN KEY" : "EMERGENT KEY"}</span>
                 <span>•</span>
                 <span>MODEL: {settings.model.toUpperCase()}</span>
               </div>
@@ -613,28 +571,44 @@ export default function JarvisHome() {
         </main>
       </div>
 
-      {/* Dialogs / overlays */}
       <SettingsDialog open={showSettings} onOpenChange={setShowSettings} settings={settings} onSave={setSettings} />
       <MemoryDialog open={showMemories} onOpenChange={setShowMemories} />
       <FloatingPopup
-        open={popupOpen}
-        onClose={() => setPopupOpen(false)}
-        response={popupResponse}
-        screenshot={popupShot}
-        onSaveMemory={savePopupResponseMemory}
+        open={popupOpen} onClose={() => setPopupOpen(false)}
+        response={popupResponse} screenshot={popupShot} onSaveMemory={savePopupResponseMemory}
       />
       <ScreenConfirmDialog
-        open={!!confirmScreen}
-        queryText={confirmScreen?.text}
-        onConfirm={onConfirmScreen}
-        onCancel={onCancelScreen}
+        open={!!confirmScreen} queryText={confirmScreen?.text}
+        onConfirm={onConfirmScreen} onCancel={onCancelScreen}
       />
       <MemoryApprovalToast
-        open={!!memoryToast}
-        suggestion={memoryToast?.content}
-        onSave={saveCandidateMemory}
-        onDiscard={() => setMemoryToast(null)}
+        open={!!memoryToast} suggestion={memoryToast?.content}
+        onSave={saveCandidateMemory} onDiscard={() => setMemoryToast(null)}
       />
+    </div>
+  );
+}
+
+function VuMeter({ level }) {
+  const bars = 32;
+  const active = Math.round((level || 0) * bars);
+  return (
+    <div className="flex items-center gap-[2px] h-6 mt-1" data-testid="vu-meter" aria-label="audio level">
+      {Array.from({ length: bars }).map((_, i) => {
+        const on = i < active;
+        const h = 30 + (i / bars) * 70;
+        return (
+          <div
+            key={i}
+            className="w-[3px] rounded-sm transition-[height,background] duration-75"
+            style={{
+              height: on ? `${h}%` : "10%",
+              background: on ? (i > bars * 0.75 ? "#FF3B30" : "#FFD60A") : "rgba(255,255,255,0.08)",
+              boxShadow: on ? `0 0 6px ${i > bars * 0.75 ? "#FF3B30" : "#FFD60A"}` : "none",
+            }}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -642,10 +616,7 @@ export default function JarvisHome() {
 function ChatBubble({ m }) {
   const isUser = m.role === "user";
   return (
-    <div
-      className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-      data-testid={`chat-bubble-${m.role}`}
-    >
+    <div className={`flex ${isUser ? "justify-end" : "justify-start"}`} data-testid={`chat-bubble-${m.role}`}>
       <div className={`max-w-[85%] px-4 py-3 rounded-xl ${isUser ? "bg-white/[0.05] border border-white/10 text-white" : "text-zinc-100"}`}>
         {!isUser && <div className="label-mono mb-2 text-[#FFD60A]">JARVIS</div>}
         {m.has_image && isUser && (

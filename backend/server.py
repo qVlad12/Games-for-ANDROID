@@ -14,6 +14,9 @@ import uuid
 from datetime import datetime, timezone
 
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+from emergentintegrations.llm.openai import OpenAISpeechToText
+from fastapi import File, UploadFile, Form
+import io
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -204,6 +207,59 @@ def get_api_key(user_key: Optional[str]) -> str:
     if EMERGENT_LLM_KEY:
         return EMERGENT_LLM_KEY
     raise HTTPException(status_code=400, detail="No API key configured")
+
+# ============ Speech-to-Text (Whisper) ============
+class NamedBytes(io.BytesIO):
+    """BytesIO with a `name` attribute so OpenAI SDK infers the MIME type."""
+    def __init__(self, data: bytes, name: str):
+        super().__init__(data)
+        self.name = name
+
+@api_router.post("/transcribe")
+async def transcribe(
+    audio: UploadFile = File(...),
+    language: Optional[str] = Form("en"),
+    user_api_key: Optional[str] = Form(None),
+):
+    """Transcribe an uploaded audio file (webm/opus/wav/mp3/m4a) via OpenAI Whisper."""
+    api_key = get_api_key(user_api_key)
+    data = await audio.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty audio")
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Audio too large (max 25MB)")
+
+    filename = audio.filename or "audio.webm"
+    ext_ok = any(filename.lower().endswith(x) for x in (".webm", ".mp3", ".wav", ".m4a", ".mp4", ".mpeg", ".mpga"))
+    if not ext_ok:
+        ct = (audio.content_type or "").lower()
+        if "webm" in ct or "opus" in ct:
+            filename = "audio.webm"
+        elif "mp3" in ct:
+            filename = "audio.mp3"
+        elif "wav" in ct:
+            filename = "audio.wav"
+        elif "mp4" in ct or "m4a" in ct:
+            filename = "audio.m4a"
+        else:
+            filename = "audio.webm"
+
+    try:
+        stt = OpenAISpeechToText(api_key=api_key)
+        audio_file = NamedBytes(data, filename)
+        response = await stt.transcribe(
+            file=audio_file,
+            model="whisper-1",
+            response_format="json",
+            language=language or "en",
+        )
+        text = getattr(response, "text", None) or (response if isinstance(response, str) else "")
+        return {"text": (text or "").strip()}
+    except Exception as e:
+        logger.exception("Transcription failed")
+        raise HTTPException(status_code=500, detail=f"Transcription error: {str(e)[:200]}")
+
+
 
 async def _save_message(session_id: str, role: str, text: str, has_image: bool = False):
     msg = Message(session_id=session_id, role=role, text=text, has_image=has_image)
