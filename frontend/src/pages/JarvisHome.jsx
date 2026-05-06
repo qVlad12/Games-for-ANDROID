@@ -62,29 +62,37 @@ export default function JarvisHome() {
   const scrollRef = React.useRef(null);
   const tts = useTTS();
 
+  const submitTextRef = React.useRef(() => {});
   const handleRecordingStop = React.useCallback(async ({ blob, duration }) => {
     if (!blob || duration < 400) {
       toast("No audio captured — try again");
       return;
     }
+    // eslint-disable-next-line no-console
+    console.log("[transcribe] uploading blob", { size: blob.size, type: blob.type, duration });
     setTranscribing(true);
+    let text = "";
     try {
-      const text = await transcribeAudio(
-        blob,
-        "en",
-      );
-      setTranscribing(false);
-      if (!text || !text.trim()) {
-        toast("I didn't catch that. Try again?");
-        return;
-      }
-      await submitText(text);
+      text = await transcribeAudio(blob, "en");
+      // eslint-disable-next-line no-console
+      console.log("[transcribe] result:", JSON.stringify(text));
     } catch (e) {
-      setTranscribing(false);
+      // eslint-disable-next-line no-console
+      console.error("[transcribe] failed", e, e?.response?.data);
       const detail = e?.response?.data?.detail || e.message || "Transcription failed";
-      toast.error(detail);
+      toast.error("Transcription failed: " + detail);
+      setTranscribing(false);
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setTranscribing(false);
+    if (!text || !text.trim()) {
+      toast("I didn't catch that — try speaking a bit louder.");
+      return;
+    }
+    // eslint-disable-next-line no-console
+    console.log("[transcribe] submitting:", text);
+    // Use the ref so we always call the latest submitText (with current activeId, personality, etc.)
+    await submitTextRef.current(text);
   }, []);
 
   const recorder = useVoiceRecorder({ onStop: handleRecordingStop, silenceMs: 1600, minMs: 700, maxMs: 30000 });
@@ -173,7 +181,21 @@ export default function JarvisHome() {
 
   const submitText = async (rawText, opts = {}) => {
     const text = (rawText || "").trim();
-    if (!text || !activeId) return;
+    if (!text) return;
+    if (!activeId) {
+      // eslint-disable-next-line no-console
+      console.warn("[submitText] no activeId — creating a new session first");
+      try {
+        const s = await createSession(personality, text.slice(0, 48));
+        setSessions((prev) => [s, ...prev]);
+        setActiveId(s.id);
+        // Pass through: use the new session id directly
+        await actuallySend(text, opts.imageBase64 || null, opts.screenshotPreview || null, s.id);
+      } catch (e) {
+        toast.error("Couldn't start a conversation");
+      }
+      return;
+    }
     setComposer("");
 
     let imageBase64 = opts.imageBase64 || null;
@@ -193,7 +215,15 @@ export default function JarvisHome() {
     await actuallySend(text, imageBase64, screenshotPreview);
   };
 
-  const actuallySend = async (text, imageBase64, screenshotPreview) => {
+  // Keep ref pointing to latest submitText so the voice pipeline always calls the current version
+  React.useEffect(() => { submitTextRef.current = submitText; });
+
+  const actuallySend = async (text, imageBase64, screenshotPreview, sessionIdOverride) => {
+    const sid = sessionIdOverride || activeId;
+    if (!sid) {
+      toast.error("No active session");
+      return;
+    }
     setThinking(true);
 
     const tempUser = {
@@ -215,7 +245,7 @@ export default function JarvisHome() {
       }
 
       const data = await sendChat({
-        session_id: activeId,
+        session_id: sid,
         text,
         image_base64: imageBase64,
         personality,

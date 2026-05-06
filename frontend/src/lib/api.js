@@ -45,12 +45,16 @@ export async function searchMemories(text) {
 }
 export async function transcribeAudio(blob, language = "en") {
   const form = new FormData();
-  const ext = (blob.type.includes("webm") ? "webm" : blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm");
+  const t = (blob.type || "").toLowerCase();
+  let ext = "webm";
+  if (t.includes("webm")) ext = "webm";
+  else if (t.includes("ogg") || t.includes("opus")) ext = "ogg";
+  else if (t.includes("mp4") || t.includes("m4a") || t.includes("aac")) ext = "mp4";
+  else if (t.includes("wav")) ext = "wav";
+  else if (t.includes("mpeg") || t.includes("mp3")) ext = "mp3";
   form.append("audio", blob, `recording.${ext}`);
   form.append("language", language);
-  const { data } = await api.post("/transcribe", form, {
-    headers: { "Content-Type": "multipart/form-data" },
-    timeout: 60000,
-  });
+  // IMPORTANT: do NOT set Content-Type manually — browser/axios must add the multipart boundary.
+  const { data } = await api.post("/transcribe", form, { timeout: 60000 });
   return data.text || "";
 }
