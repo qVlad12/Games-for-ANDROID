@@ -1,0 +1,139 @@
+{
+  "theme_and_archetype": {
+    "theme": "dark",
+    "archetype": "4 (Swiss & High-Contrast) + Retro-Futurism/Terminal variant",
+    "rationale": "A voice-first AI desktop assistant needs to feel precise, fast, and distinctly 'Jarvis-like' without being a cliché. We merge the stark clarity of Swiss design with a technical, high-contrast terminal aesthetic. Deep void blacks, sharp glass panels, and cyber-amber accents communicate an intelligent, capable, and slightly unhinged entity.",
+    "forbidden_elements": [
+      "Purple, violet, teal green, mint green.",
+      "Muddy transparent gray backgrounds.",
+      "Inter font for headings.",
+      "Center-everything layouts.",
+      "Overused Shadcn card borders without customization."
+    ]
+  },
+  "color_palette": {
+    "backgrounds": {
+      "app_bg": "#000000",
+      "surface_base": "#0A0A0A",
+      "surface_elevated": "#121212"
+    },
+    "glassmorphism": {
+      "panel_bg": "rgba(18, 18, 18, 0.65)",
+      "blur": "backdrop-blur-2xl",
+      "border": "border-white/10",
+      "shadow": "shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
+    },
+    "accents": {
+      "primary": "#FFD60A",
+      "secondary": "#FF9F0A",
+      "danger": "#FF3B30",
+      "success": "#32D74B",
+      "orb_states": {
+        "idle": "rgba(255, 255, 255, 0.1)",
+        "listening": "#FFD60A",
+        "thinking": "#FF9F0A",
+        "speaking": "#FFFFFF"
+      }
+    },
+    "text": {
+      "high_emphasis": "#FFFFFF",
+      "medium_emphasis": "#A1A1AA",
+      "low_emphasis": "#52525B",
+      "code_string": "#FFD60A",
+      "code_keyword": "#FF3B30"
+    },
+    "rules": {
+      "contrast": "Ensure pure whites against #0A0A0A for 14:1+ contrast ratios.",
+      "hover_states": "Hover states must increase brightness, e.g., hover:bg-white/10 hover:text-white."
+    }
+  },
+  "typography": {
+    "fonts": {
+      "headings": "Outfit, sans-serif",
+      "body": "IBM Plex Sans, sans-serif",
+      "mono": "JetBrains Mono, monospace"
+    },
+    "scales": {
+      "h1": "text-4xl sm:text-5xl font-light tracking-tighter",
+      "h2": "text-2xl sm:text-3xl font-medium tracking-tight",
+      "h3": "text-xl sm:text-2xl font-medium",
+      "body": "text-base leading-relaxed",
+      "code": "text-sm font-mono tracking-tight",
+      "labels": "text-xs font-mono uppercase tracking-[0.2em] text-zinc-400"
+    },
+    "rules": [
+      "No generic bolding for headers; use font-light or font-black to create tension.",
+      "Code blocks must explicitly use JetBrains Mono.",
+      "All overlines or mode tags (e.g., 'ENGINEER MODE') must use the labels scale."
+    ]
+  },
+  "layout_and_spacing": {
+    "spacing_scale": {
+      "panel_padding": "p-6 md:p-8",
+      "section_gap": "gap-8",
+      "item_gap": "gap-4"
+    },
+    "grid_system": "Mode B (Control Room Grid). Dense, pixel-perfect utilization for the full chatbot mode. Strict column widths for settings vs chat.",
+    "component_shapes": {
+      "panels": "rounded-xl",
+      "buttons": "rounded-md",
+      "orb": "rounded-full"
+    },
+    "views": {
+      "floating_popup": "Bottom-right or bottom-center fixed position, max-w-md w-full, separated from the screen edge by 24px. Glassmorphic.",
+      "full_chatbot": "Edge-to-edge interface spanning the viewport, sidebar on the left, chat context right."
+    }
+  },
+  "motion_and_interactions": {
+    "voice_orb": {
+      "idle": "Slow scale(0.98) to scale(1) with 4s ease-in-out infinite. Very low glow.",
+      "listening": "Rapid pop to scale(1.1). Glowing radial gradient with #FFD60A.",
+      "thinking": "Rotate animation on a conic gradient mask, shifting between #FFD60A and #FF9F0A.",
+      "speaking": "Audio-reactive or rapid random scale pulsing (0.9 to 1.15) with intense pure white core."
+    },
+    "panel_transitions": {
+      "enter": "Slide up (y: 20) and fade in (opacity: 0) using Framer Motion spring (stiffness: 300, damping: 30).",
+      "exit": "Slide down (y: 10) and fade out (opacity: 0)."
+    },
+    "micro_interactions": {
+      "buttons": "Hover: scale(0.98). Active: scale(0.95).",
+      "text_reveal": "Use staggered opacity reveals for the speech-to-text input visualization."
+    }
+  },
+  "components_strategy": {
+    "voice_orb": "The hero interactive element. Built from concentric divs with mix-blend-mode: screen and varying blur radii.",
+    "floating_panel": "Uses a custom container mimicking a desktop OS window. Includes a drag-handle area at the top.",
+    "chat_messages": {
+      "user": "Right-aligned, subtle border, bg-white/5, white text.",
+      "ai": "Left-aligned, transparent bg, bright text. Code blocks wrapped in a technical border-white/10 container with a JetBrains Mono header."
+    },
+    "personality_switcher": "A segmented control style component. The active state indicator slides behind the selected text. 'Unhinged' mode flashes a subtle red glow on selection.",
+    "screen_capture": "A modal with a canvas overlay to select the screen area, followed by a 'processing' grid animation.",
+    "memory_approval": "A distinct, elevated toast or inline block with primary (Save) and secondary (Discard) actions."
+  },
+  "icons_and_assets": {
+    "icon_library": "@phosphor-icons/react",
+    "icon_usage": "Use thin or regular weights. Never fill icons unless representing active state (e.g., Microphone on).",
+    "media": {
+      "desktop_wallpaper_simulation": {
+        "url": "https://images.unsplash.com/photo-1770745560263-a8fc696de90b?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDJ8MHwxfHNlYXJjaHwxfHxkYXJrJTIwbWluaW1hbGlzdCUyMGFic3RyYWN0JTIwdGV4dHVyZXxlbnwwfHx8fDE3NzgwOTQ5MjF8MA&ixlib=rb-4.1.0&q=85",
+        "description": "Abstract black and white flowing fabric texture. Use as a full-screen background behind the app UI to simulate a user's desktop environment."
+      }
+    }
+  },
+  "accessibility_and_testing": {
+    "contrast": "Strict APCA compliance for text over the glassmorphic panels.",
+    "motion": "Respect prefers-reduced-motion: reduce orb animations to simple opacity crossfades instead of scaling.",
+    "test_attributes": "All interactive elements MUST use `data-testid` (e.g., `data-testid=\"voice-orb-btn\"`, `data-testid=\"personality-switcher-unhinged\"`, `data-testid=\"memory-save-btn\"`)."
+  },
+  "tech_stack_instructions": {
+    "framework": "React.js (no Next.js needed if pure SPA desktop wrapper).",
+    "styling": "Tailwind CSS + Shadcn UI + Framer Motion.",
+    "required_packages": [
+      "framer-motion",
+      "@phosphor-icons/react",
+      "lucide-react"
+    ],
+    "shadcn_customizations": "Remove standard gray borders from Cards; replace with `border-white/10` and `bg-white/[0.02]`."
+  }
+}
