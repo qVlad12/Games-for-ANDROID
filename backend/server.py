@@ -25,6 +25,9 @@ db = client[os.environ['DB_NAME']]
 
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
 # Create the main app without a prefix
 app = FastAPI()
 
@@ -183,9 +186,10 @@ async def search_memories(payload: IntentRequest):
 
 # Intent classification: does the user's request require the screen?
 SCREEN_KEYWORDS = [
-    "screen", "this", "what i see", "what's on", "look at", "look here",
+    "my screen", "the screen", "what i see", "what's on", "look at my", "look here",
     "see this", "my display", "this page", "this code", "highlighted",
-    "selected", "that error", "this error", "above", "open tab", "current",
+    "selected", "that error on", "this error on", "open tab", "current tab",
+    "what's this", "help me with this", "what is this on",
 ]
 @api_router.post("/intent/screen")
 async def intent_screen(payload: IntentRequest):
@@ -319,9 +323,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
