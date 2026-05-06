@@ -58,7 +58,21 @@ export default function JarvisHome() {
   const [confirmScreen, setConfirmScreen] = React.useState(null); // { text }
   const [memoryToast, setMemoryToast] = React.useState(null); // { content }
   const [pendingShot, setPendingShot] = React.useState(null);
-  const speech = useSpeech();
+  const onSpeechError = React.useCallback((code, message) => {
+    const map = {
+      "not-allowed": "Microphone permission denied. Click the lock icon in the URL bar → Microphone → Allow, then reload.",
+      "service-not-allowed": "Browser blocked speech recognition. Try Chrome or Edge over HTTPS.",
+      "audio-capture": "No microphone detected. Check your audio input device.",
+      "not-supported": "Speech recognition isn't supported here. Use Chrome or Edge.",
+      "no-speech": "I didn't hear anything. Try again.",
+      "network": "Network error reaching the speech service. Check your connection.",
+      "aborted": null, // silent
+    };
+    const msg = map[code];
+    if (msg === null) return;
+    toast.error(msg || `Speech error: ${code}${message ? " — " + message : ""}`);
+  }, []);
+  const speech = useSpeech({ onError: onSpeechError });
   const scrollRef = React.useRef(null);
 
   // Persist settings
@@ -101,6 +115,24 @@ export default function JarvisHome() {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages, thinking]);
+
+  // Detect iframe context (preview-in-editor may block microphone)
+  const [inIframe, setInIframe] = React.useState(false);
+  React.useEffect(() => {
+    try {
+      if (window.self !== window.top) {
+        setInIframe(true);
+        // eslint-disable-next-line no-console
+        console.warn("[Jarvis] Running inside an iframe — microphone may be blocked. Open the preview in a new tab for voice features.");
+      }
+    } catch {
+      setInIframe(true);
+    }
+  }, []);
+
+  const openInNewTab = () => {
+    window.open(window.location.href, "_blank", "noopener");
+  };
 
   const orbState = thinking ? "thinking" : speech.speaking ? "speaking" : speech.listening ? "listening" : "idle";
 
@@ -285,24 +317,26 @@ export default function JarvisHome() {
   }, [settings.wakeWord, wakeArmed, speech]); // eslint-disable-line
 
   // Toggle voice mode (continuous wake-word listening)
-  const toggleVoiceMode = () => {
+  const toggleVoiceMode = async () => {
     if (!speech.supported) {
-      toast.error("Speech recognition not supported in this browser. Try Chrome.");
+      toast.error("Speech recognition not supported in this browser. Try Chrome or Edge.");
       return;
     }
     if (voiceMode) {
       speech.stop();
       setVoiceMode(false);
       setWakeArmed(false);
-    } else {
-      speech.startContinuous(handleVoiceFinal);
+      return;
+    }
+    const ok = await speech.startContinuous(handleVoiceFinal);
+    if (ok) {
       setVoiceMode(true);
       toast(`Listening for "${settings.wakeWord}"`, { duration: 2000 });
     }
   };
 
   // Push-to-talk: orb click to talk once
-  const orbPushToTalk = () => {
+  const orbPushToTalk = async () => {
     if (speech.speaking) {
       speech.cancelSpeak();
       return;
@@ -311,10 +345,17 @@ export default function JarvisHome() {
       speech.stop();
       return;
     }
-    speech.start((finalText) => {
+    if (!speech.supported) {
+      toast.error("Speech recognition not supported. Use Chrome or Edge.");
+      return;
+    }
+    const ok = await speech.start((finalText) => {
       speech.stop();
       submitText(finalText);
     });
+    if (ok) {
+      toast("Listening… speak now", { duration: 1500 });
+    }
   };
 
   // Save memory candidate
@@ -345,6 +386,23 @@ export default function JarvisHome() {
   // ============ UI ============
   return (
     <div className="App min-h-screen text-white relative" data-testid="jarvis-home">
+      {/* Iframe warning banner */}
+      {inIframe && (
+        <div
+          className="fixed top-0 inset-x-0 z-[70] bg-[#FFD60A] text-black px-4 py-2 flex items-center justify-center gap-3 text-xs font-mono tracking-wider"
+          data-testid="iframe-warning-banner"
+        >
+          <span>VOICE FEATURES ARE BLOCKED IN PREVIEW-IN-EDITOR. OPEN IN A NEW TAB FOR MIC ACCESS.</span>
+          <button
+            onClick={openInNewTab}
+            className="underline font-bold hover:no-underline"
+            data-testid="open-in-new-tab"
+          >
+            OPEN IN NEW TAB →
+          </button>
+        </div>
+      )}
+
       {/* Voice-only mode: hides chat UI */}
       <AnimatePresence>
         {voiceMode && (
@@ -381,7 +439,7 @@ export default function JarvisHome() {
       </AnimatePresence>
 
       {/* Header */}
-      <header className="border-b border-white/[0.06] sticky top-0 z-30 bg-black/40 backdrop-blur-xl">
+      <header className={`border-b border-white/[0.06] sticky ${inIframe ? "top-9" : "top-0"} z-30 bg-black/40 backdrop-blur-xl`}>
         <div className="px-6 py-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-3" data-testid="brand">
@@ -516,19 +574,24 @@ export default function JarvisHome() {
                 >
                   <ScreenShare size={18} />
                 </button>
-                <Input
-                  value={speech.listening ? (speech.interim || speech.transcript || composer) : composer}
-                  onChange={(e) => setComposer(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      submitText(composer);
-                    }
-                  }}
-                  placeholder={speech.listening ? "Listening…" : "Ask anything, or press the mic"}
-                  className="flex-1 bg-transparent border-0 focus-visible:ring-0 text-white placeholder:text-zinc-500 text-base"
-                  data-testid="composer-input"
-                />
+                <div className="flex-1 flex items-center gap-2">
+                  {speech.listening && (
+                    <span className="live-dot" data-testid="listening-indicator" />
+                  )}
+                  <Input
+                    value={speech.listening ? (speech.interim || speech.transcript || "") : composer}
+                    onChange={(e) => setComposer(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        submitText(composer);
+                      }
+                    }}
+                    placeholder={speech.listening ? (speech.interim ? "" : "Listening… speak now") : "Ask anything, or press the mic"}
+                    className="flex-1 bg-transparent border-0 focus-visible:ring-0 text-white placeholder:text-zinc-500 text-base"
+                    data-testid="composer-input"
+                  />
+                </div>
                 <Button
                   onClick={() => submitText(composer)}
                   disabled={!composer.trim() || thinking}
