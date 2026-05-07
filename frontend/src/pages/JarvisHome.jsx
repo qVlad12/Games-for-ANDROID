@@ -34,7 +34,11 @@ const DEFAULT_SETTINGS = {
   autoCaptureScreen: false,
   voiceModeStyle: "wake-word",
   audioCues: true,
-  silenceThreshold: 0.06, // 0.02 (very sensitive) → 0.20 (only loud speech)
+  silenceThreshold: 0.06,
+  customProviders: [],          // OpenAI-compatible chat providers
+  selectedProviderId: null,     // id of provider in customProviders to use
+  customSTTProviders: [],       // OpenAI-compatible STT providers
+  selectedSTTProviderId: null,
 };
 
 function loadSettings() {
@@ -79,7 +83,11 @@ export default function JarvisHome() {
     if (settings.audioCues) cue("send");
     let text = "";
     try {
-      text = await transcribeAudio(blob, "en");
+      const sttProfile = (settings.customSTTProviders || []).find((p) => p.id === settings.selectedSTTProviderId);
+      const customSTT = sttProfile && sttProfile.base_url && sttProfile.api_key
+        ? { base_url: sttProfile.base_url, api_key: sttProfile.api_key, model: sttProfile.model || "whisper-1" }
+        : null;
+      text = await transcribeAudio(blob, "en", customSTT);
       // eslint-disable-next-line no-console
       console.log("[transcribe] result:", JSON.stringify(text));
     } catch (e) {
@@ -296,6 +304,16 @@ export default function JarvisHome() {
         provider: settings.provider,
         user_api_key: settings.useOwnKey ? settings.userApiKey : null,
         memories,
+        custom_provider: (() => {
+          const cp = (settings.customProviders || []).find((p) => p.id === settings.selectedProviderId);
+          if (!cp || !cp.base_url || !cp.api_key || !cp.model) return null;
+          return {
+            base_url: cp.base_url,
+            api_key: cp.api_key,
+            model: cp.model,
+            supports_vision: !!cp.supports_vision,
+          };
+        })(),
       });
 
       const assistantMsg = {
@@ -642,9 +660,17 @@ export default function JarvisHome() {
               <div className="text-[10px] font-mono text-zinc-600 mt-2 px-2 tracking-[0.15em] flex items-center gap-3 flex-wrap">
                 <span><Keyboard size={10} className="inline mr-1" />ENTER to send</span>
                 <span>•</span>
-                <span>WHISPER STT + {settings.useOwnKey ? "OWN KEY" : "EMERGENT KEY"}</span>
+                <span>{(() => {
+                  const cp = (settings.customProviders || []).find((p) => p.id === settings.selectedProviderId);
+                  if (cp) return `LLM: ${cp.name.toUpperCase()} / ${cp.model}`;
+                  return `LLM: ${settings.useOwnKey ? "OWN KEY" : "EMERGENT"} / ${settings.model.toUpperCase()}`;
+                })()}</span>
                 <span>•</span>
-                <span>MODEL: {settings.model.toUpperCase()}</span>
+                <span>{(() => {
+                  const sp = (settings.customSTTProviders || []).find((p) => p.id === settings.selectedSTTProviderId);
+                  if (sp) return `STT: ${sp.name.toUpperCase()}`;
+                  return "STT: WHISPER";
+                })()}</span>
               </div>
             </div>
           </div>

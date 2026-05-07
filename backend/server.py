@@ -16,7 +16,9 @@ from datetime import datetime, timezone
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 from emergentintegrations.llm.openai import OpenAISpeechToText
 from fastapi import File, UploadFile, Form
+from openai import AsyncOpenAI
 import io
+import httpx
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -57,6 +59,17 @@ class SessionCreate(BaseModel):
     title: Optional[str] = "New conversation"
     personality: Optional[str] = "engineer"
 
+class CustomProvider(BaseModel):
+    base_url: str
+    api_key: str
+    model: str
+    supports_vision: bool = False
+
+class CustomSTT(BaseModel):
+    base_url: str
+    api_key: str
+    model: str = "whisper-1"
+
 class ChatRequest(BaseModel):
     session_id: str
     text: str
@@ -66,7 +79,8 @@ class ChatRequest(BaseModel):
     model: str = "gpt-5.2"
     provider: str = "openai"
     user_api_key: Optional[str] = None
-    memories: Optional[List[str]] = None  # injected memory snippets
+    memories: Optional[List[str]] = None
+    custom_provider: Optional[CustomProvider] = None  # When set, use any OpenAI-compatible API directly
 
 class Memory(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -226,9 +240,12 @@ async def transcribe(
     audio: UploadFile = File(...),
     language: Optional[str] = Form("en"),
     user_api_key: Optional[str] = Form(None),
+    custom_stt: Optional[str] = Form(None),
 ):
-    """Transcribe an uploaded audio file (webm/opus/wav/mp3/m4a) via OpenAI Whisper."""
-    api_key = get_api_key(user_api_key)
+    """Transcribe an uploaded audio file (webm/opus/wav/mp3/m4a).
+    By default uses OpenAI Whisper via Emergent key.
+    Pass `custom_stt` (JSON string {base_url, api_key, model}) to use any OpenAI-compatible STT API.
+    """
     data = await audio.read()
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio")
@@ -236,20 +253,42 @@ async def transcribe(
         raise HTTPException(status_code=413, detail="Audio too large (max 25MB)")
 
     filename = audio.filename or "audio.webm"
-    ext_ok = any(filename.lower().endswith(x) for x in (".webm", ".mp3", ".wav", ".m4a", ".mp4", ".mpeg", ".mpga"))
+    ext_ok = any(filename.lower().endswith(x) for x in (".webm", ".mp3", ".wav", ".m4a", ".mp4", ".mpeg", ".mpga", ".ogg", ".oga", ".flac"))
     if not ext_ok:
         ct = (audio.content_type or "").lower()
-        if "webm" in ct or "opus" in ct:
-            filename = "audio.webm"
-        elif "mp3" in ct:
-            filename = "audio.mp3"
-        elif "wav" in ct:
-            filename = "audio.wav"
-        elif "mp4" in ct or "m4a" in ct:
-            filename = "audio.m4a"
-        else:
-            filename = "audio.webm"
+        if "webm" in ct or "opus" in ct: filename = "audio.webm"
+        elif "mp3" in ct: filename = "audio.mp3"
+        elif "wav" in ct: filename = "audio.wav"
+        elif "mp4" in ct or "m4a" in ct: filename = "audio.m4a"
+        elif "ogg" in ct: filename = "audio.ogg"
+        elif "flac" in ct: filename = "audio.flac"
+        else: filename = "audio.webm"
 
+    # Route 1: custom OpenAI-compatible STT
+    if custom_stt:
+        try:
+            cs = CustomSTT(**json.loads(custom_stt))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Invalid custom_stt: {e}")
+        try:
+            url = cs.base_url.rstrip("/") + "/audio/transcriptions"
+            async with httpx.AsyncClient(timeout=60) as hc:
+                files = {"file": (filename, data, audio.content_type or "audio/webm")}
+                form = {"model": cs.model, "language": language or "en", "response_format": "json"}
+                headers = {"Authorization": f"Bearer {cs.api_key}"}
+                r = await hc.post(url, headers=headers, files=files, data=form)
+                if r.status_code >= 400:
+                    raise HTTPException(status_code=502, detail=f"Custom STT {r.status_code}: {r.text[:300]}")
+                j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"text": r.text}
+                return {"text": (j.get("text") or "").strip()}
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.exception("Custom STT failed")
+            raise HTTPException(status_code=500, detail=f"Custom STT error: {str(e)[:200]}")
+
+    # Route 2: default Emergent / user OpenAI key via emergentintegrations Whisper
+    api_key = get_api_key(user_api_key)
     try:
         stt = OpenAISpeechToText(api_key=api_key)
         audio_file = NamedBytes(data, filename)
@@ -276,11 +315,53 @@ async def _save_message(session_id: str, role: str, text: str, has_image: bool =
     )
     return msg
 
+async def _chat_via_custom_provider(req: ChatRequest, sys_prompt: str) -> str:
+    """Talk to any OpenAI-compatible chat completions endpoint (Groq, Together, OpenRouter,
+    Mistral, DeepSeek, Ollama, LM Studio, vLLM, Anthropic via proxy, etc.)."""
+    cp = req.custom_provider
+    client = AsyncOpenAI(api_key=cp.api_key, base_url=cp.base_url.rstrip("/"))
+    # Load history from db (excluding the message we just inserted, since we add it explicitly with image)
+    history_docs = await db.messages.find(
+        {"session_id": req.session_id}, {"_id": 0}
+    ).sort("timestamp", 1).to_list(40)
+    # Drop the last message if it's the user message we just saved (we'll re-add it with image attached)
+    if history_docs and history_docs[-1].get("role") == "user" and history_docs[-1].get("text") == req.text:
+        history_docs = history_docs[:-1]
+
+    messages = [{"role": "system", "content": sys_prompt}]
+    for m in history_docs:
+        messages.append({"role": m["role"], "content": m["text"]})
+
+    if req.image_base64 and cp.supports_vision:
+        b64 = req.image_base64
+        if "," in b64 and b64.strip().startswith("data:"):
+            data_url = b64
+        else:
+            data_url = f"data:image/jpeg;base64,{b64}"
+        messages.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": req.text},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        })
+    else:
+        messages.append({"role": "user", "content": req.text})
+
+    try:
+        resp = await client.chat.completions.create(
+            model=cp.model,
+            messages=messages,
+            timeout=120,
+        )
+        return resp.choices[0].message.content or ""
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Custom provider error: {str(e)[:300]}")
+
+
 @api_router.post("/chat")
 async def chat(req: ChatRequest):
     """Non-streaming chat. Returns full response. Saves messages to db."""
-    api_key = get_api_key(req.user_api_key)
-
     # Ensure session exists
     sess = await db.sessions.find_one({"id": req.session_id}, {"_id": 0})
     if not sess:
@@ -290,40 +371,41 @@ async def chat(req: ChatRequest):
     # Save user message first
     await _save_message(req.session_id, "user", req.text, has_image=bool(req.image_base64))
 
-    # Load prior history (limited)
-    history_docs = await db.messages.find(
-        {"session_id": req.session_id}, {"_id": 0}
-    ).sort("timestamp", 1).to_list(40)
-
     sys_prompt = build_system_prompt(req.personality, req.custom_personality_prompt, req.memories)
 
-    chat_obj = LlmChat(
-        api_key=api_key,
-        session_id=req.session_id,
-        system_message=sys_prompt,
-    ).with_model(req.provider, req.model)
+    # Route 1: custom OpenAI-compatible provider
+    if req.custom_provider:
+        try:
+            resp_text = await _chat_via_custom_provider(req, sys_prompt)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.exception("Custom provider chat failed")
+            raise HTTPException(status_code=502, detail=f"Provider error: {str(e)[:300]}")
+    else:
+        # Route 2: default Emergent / user-key path via emergentintegrations
+        api_key = get_api_key(req.user_api_key)
+        chat_obj = LlmChat(
+            api_key=api_key,
+            session_id=req.session_id,
+            system_message=sys_prompt,
+        ).with_model(req.provider, req.model)
 
-    # Construct user message
-    file_contents = None
-    if req.image_base64:
-        # Strip data URL prefix if present
-        b64 = req.image_base64
-        if "," in b64 and b64.strip().startswith("data:"):
-            b64 = b64.split(",", 1)[1]
-        file_contents = [ImageContent(image_base64=b64)]
+        file_contents = None
+        if req.image_base64:
+            b64 = req.image_base64
+            if "," in b64 and b64.strip().startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            file_contents = [ImageContent(image_base64=b64)]
+        um = UserMessage(text=req.text, file_contents=file_contents) if file_contents else UserMessage(text=req.text)
 
-    um = UserMessage(text=req.text, file_contents=file_contents) if file_contents else UserMessage(text=req.text)
+        try:
+            resp_text = await chat_obj.send_message(um)
+        except Exception as e:
+            logger.exception("LLM call failed")
+            raise HTTPException(status_code=500, detail=f"LLM error: {str(e)[:200]}")
 
-    try:
-        resp_text = await chat_obj.send_message(um)
-    except Exception as e:
-        logger.exception("LLM call failed")
-        raise HTTPException(status_code=500, detail=f"LLM error: {str(e)[:200]}")
-
-    # Parse [VOICE]/[DETAIL] split
     voice_part, detail_part = parse_response(resp_text)
-
-    # Save assistant message
     await _save_message(req.session_id, "assistant", resp_text, has_image=False)
 
     return {
