@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS = {
   memoryEnabled: true,
   speakResponses: true,
   wakeWord: "jarvis",
+  autoCaptureScreen: false, // skip screen-capture confirmation when true
 };
 
 function loadSettings() {
@@ -95,16 +96,24 @@ export default function JarvisHome() {
     await submitTextRef.current(text);
   }, []);
 
-  const recorder = useVoiceRecorder({ onStop: handleRecordingStop, silenceMs: 1600, minMs: 700, maxMs: 30000 });
+  const recorder = useVoiceRecorder({
+    onStop: handleRecordingStop,
+    silenceMs: 1800,        // pause threshold before auto-stop
+    minMs: 700,             // ignore captures shorter than 0.7s
+    maxMs: 5 * 60 * 1000,   // hard cap 5 minutes — effectively unlimited talk
+  });
 
-  // Wake word (browser SpeechRecognition for keyword detection only)
+  // Wake word (browser SpeechRecognition for keyword detection only — fully local, no API)
+  // Disabled while recording, transcribing, thinking, OR while Jarvis is speaking (avoid echo triggering itself).
   useWakeWord({
     wakeWord: settings.wakeWord,
-    enabled: voiceMode && !recorder.recording && !transcribing && !thinking,
+    enabled: voiceMode && !recorder.recording && !transcribing && !thinking && !tts.speaking,
     onWake: () => {
-      tts.speak("Yes?");
-      // Start recording immediately; recorder will transcribe via Whisper
-      setTimeout(() => recorder.start(), 600);
+      // Brief acknowledgement, then start recording. We start without TTS confirmation
+      // to keep the loop snappy. Beep-style cue via short "yes":
+      try { tts.cancel(); } catch {}
+      // small delay so the user can take a breath after saying the wake word
+      setTimeout(() => { recorder.start(); }, 250);
     },
   });
 
@@ -205,9 +214,20 @@ export default function JarvisHome() {
       try {
         const needs = await detectScreenIntent(text);
         if (needs) {
-          setConfirmScreen({ text });
-          setPendingShot({ text });
-          return;
+          if (settings.autoCaptureScreen) {
+            // Skip confirmation — capture immediately and continue
+            try {
+              const shot = await captureScreenshot();
+              imageBase64 = shot.base64;
+              screenshotPreview = shot.dataUrl;
+            } catch (err) {
+              toast.error("Screen capture failed; answering without screen");
+            }
+          } else {
+            setConfirmScreen({ text });
+            setPendingShot({ text });
+            return;
+          }
         }
       } catch {}
     }

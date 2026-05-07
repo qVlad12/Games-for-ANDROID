@@ -211,6 +211,20 @@ body::before {
 .md-body table { border-collapse: collapse; }
 .md-body th, .md-body td { border: 1px solid rgba(255,255,255,0.08); padding: 6px 10px; }
 
+/* KaTeX (math) — dark mode tuning */
+.md-body .katex { color: #fff; font-size: 1.05em; }
+.md-body .katex-display {
+  background: rgba(255, 214, 10, 0.05);
+  border: 1px solid rgba(255, 214, 10, 0.15);
+  border-radius: 8px;
+  padding: 14px 18px;
+  margin: 0.8em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.md-body .katex-display > .katex { display: inline-block; max-width: 100%; }
+.md-body .katex .mfrac .frac-line { border-color: #fff; }
+
 /* Pulse for live transcript */
 .live-dot {
   display: inline-block;
