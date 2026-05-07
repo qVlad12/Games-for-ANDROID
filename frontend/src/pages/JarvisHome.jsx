@@ -16,6 +16,7 @@ import { ScreenConfirmDialog, MemoryApprovalToast } from "../components/Dialogs"
 import { Markdown } from "../components/Markdown";
 import { useVoiceRecorder, useTTS, useWakeWord } from "../hooks/useVoice";
 import { captureScreenshot } from "../lib/screen";
+import { cue } from "../lib/sound";
 import {
   createSession, listSessions, deleteSession, getMessages,
   sendChat, detectScreenIntent, createMemory, searchMemories, transcribeAudio,
@@ -30,7 +31,9 @@ const DEFAULT_SETTINGS = {
   memoryEnabled: true,
   speakResponses: true,
   wakeWord: "jarvis",
-  autoCaptureScreen: false, // skip screen-capture confirmation when true
+  autoCaptureScreen: false,
+  voiceModeStyle: "wake-word", // "wake-word" | "always-on"
+  audioCues: true,             // beep on wake / start of new turn
 };
 
 function loadSettings() {
@@ -64,7 +67,7 @@ export default function JarvisHome() {
   const tts = useTTS();
 
   const submitTextRef = React.useRef(() => {});
-  const handleRecordingStop = React.useCallback(async ({ blob, duration }) => {
+  const handleRecordingStop = async ({ blob, duration }) => {
     if (!blob || duration < 400) {
       toast("No audio captured — try again");
       return;
@@ -72,6 +75,7 @@ export default function JarvisHome() {
     // eslint-disable-next-line no-console
     console.log("[transcribe] uploading blob", { size: blob.size, type: blob.type, duration });
     setTranscribing(true);
+    if (settings.audioCues) cue("send");
     let text = "";
     try {
       text = await transcribeAudio(blob, "en");
@@ -92,30 +96,46 @@ export default function JarvisHome() {
     }
     // eslint-disable-next-line no-console
     console.log("[transcribe] submitting:", text);
-    // Use the ref so we always call the latest submitText (with current activeId, personality, etc.)
     await submitTextRef.current(text);
-  }, []);
+  };
 
   const recorder = useVoiceRecorder({
     onStop: handleRecordingStop,
-    silenceMs: 1800,        // pause threshold before auto-stop
-    minMs: 700,             // ignore captures shorter than 0.7s
-    maxMs: 5 * 60 * 1000,   // hard cap 5 minutes — effectively unlimited talk
+    silenceMs: 1800,
+    minMs: 700,
+    maxMs: 5 * 60 * 1000,
   });
 
-  // Wake word (browser SpeechRecognition for keyword detection only — fully local, no API)
-  // Disabled while recording, transcribing, thinking, OR while Jarvis is speaking (avoid echo triggering itself).
+  // Wake word — only used when voiceModeStyle === "wake-word".
+  // SpeechRecognition runs locally in the browser; no API hit.
   useWakeWord({
     wakeWord: settings.wakeWord,
-    enabled: voiceMode && !recorder.recording && !transcribing && !thinking && !tts.speaking,
+    enabled:
+      voiceMode &&
+      settings.voiceModeStyle !== "always-on" &&
+      !recorder.recording &&
+      !transcribing &&
+      !thinking &&
+      !tts.speaking,
     onWake: () => {
-      // Brief acknowledgement, then start recording. We start without TTS confirmation
-      // to keep the loop snappy. Beep-style cue via short "yes":
       try { tts.cancel(); } catch {}
-      // small delay so the user can take a breath after saying the wake word
+      if (settings.audioCues) cue("ready");
       setTimeout(() => { recorder.start(); }, 250);
     },
   });
+
+  // Always-on mode: as soon as we're idle (not recording / transcribing / thinking / speaking)
+  // immediately re-arm the recorder. Loops indefinitely until user exits voice mode.
+  React.useEffect(() => {
+    if (!voiceMode) return;
+    if (settings.voiceModeStyle !== "always-on") return;
+    if (recorder.recording || transcribing || thinking || tts.speaking) return;
+    const id = setTimeout(() => {
+      if (settings.audioCues) cue("ready");
+      recorder.start();
+    }, 350);
+    return () => clearTimeout(id);
+  }, [voiceMode, settings.voiceModeStyle, settings.audioCues, recorder.recording, transcribing, thinking, tts.speaking]); // eslint-disable-line
 
   // Persist settings
   React.useEffect(() => { localStorage.setItem("jarvis_settings", JSON.stringify(settings)); }, [settings]);
@@ -371,7 +391,11 @@ export default function JarvisHome() {
       return;
     }
     setVoiceMode(true);
-    toast(`Voice mode ON — say "${settings.wakeWord}"`, { duration: 2500 });
+    if (settings.voiceModeStyle === "always-on") {
+      toast(`Voice mode ON — speak anytime`, { duration: 2500 });
+    } else {
+      toast(`Voice mode ON — say "${settings.wakeWord}"`, { duration: 2500 });
+    }
   };
 
   const saveCandidateMemory = async () => {
@@ -434,7 +458,11 @@ export default function JarvisHome() {
                     ? "TRANSCRIBING…"
                     : thinking
                       ? "THINKING…"
-                      : `SAY "${(settings.wakeWord || "jarvis").toUpperCase()}" OR TAP THE ORB`}
+                      : tts.speaking
+                        ? "SPEAKING…"
+                        : settings.voiceModeStyle === "always-on"
+                          ? "LISTENING — SPEAK ANYTIME"
+                          : `SAY "${(settings.wakeWord || "jarvis").toUpperCase()}" OR TAP THE ORB`}
               </div>
               {recorder.recording && <VuMeter level={recorder.level} />}
             </div>

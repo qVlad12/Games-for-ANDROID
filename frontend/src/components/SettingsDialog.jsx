@@ -130,10 +130,52 @@ export function SettingsDialog({ open, onOpenChange, settings, onSave }) {
             />
           </div>
 
+          <div className="space-y-2">
+            <Label className="label-mono">VOICE MODE STYLE</Label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => setField("voiceModeStyle", "wake-word")}
+                data-testid="settings-voice-style-wake"
+                className={`text-left p-3 rounded-md border ${
+                  local.voiceModeStyle !== "always-on"
+                    ? "border-[#FFD60A] bg-[#FFD60A]/10"
+                    : "border-white/10 hover:border-white/20"
+                }`}
+              >
+                <div className="text-sm text-white font-mono tracking-wider">WAKE WORD</div>
+                <div className="text-xs text-zinc-500 mt-1">Listens for keyword. Quiet otherwise.</div>
+              </button>
+              <button
+                onClick={() => setField("voiceModeStyle", "always-on")}
+                data-testid="settings-voice-style-always"
+                className={`text-left p-3 rounded-md border ${
+                  local.voiceModeStyle === "always-on"
+                    ? "border-[#FFD60A] bg-[#FFD60A]/10"
+                    : "border-white/10 hover:border-white/20"
+                }`}
+              >
+                <div className="text-sm text-white font-mono tracking-wider">ALWAYS ON</div>
+                <div className="text-xs text-zinc-500 mt-1">Pure conversation. Just talk.</div>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between rounded-md border border-white/10 px-3 py-2">
+            <div>
+              <div className="text-sm text-white">Audio cues</div>
+              <div className="text-xs text-zinc-500">Short beeps when listening starts / stops</div>
+            </div>
+            <Switch
+              checked={!!local.audioCues}
+              onCheckedChange={(v) => setField("audioCues", v)}
+              data-testid="settings-audio-cues"
+            />
+          </div>
+
           <div className="flex items-center justify-between rounded-md border border-white/10 px-3 py-2">
             <div>
               <div className="text-sm text-white">Wake word</div>
-              <div className="text-xs text-zinc-500">Say it to activate when in voice mode</div>
+              <div className="text-xs text-zinc-500">Used in WAKE WORD mode</div>
             </div>
             <Input
               value={local.wakeWord}
