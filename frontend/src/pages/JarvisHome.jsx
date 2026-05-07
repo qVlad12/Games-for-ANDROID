@@ -32,8 +32,9 @@ const DEFAULT_SETTINGS = {
   speakResponses: true,
   wakeWord: "jarvis",
   autoCaptureScreen: false,
-  voiceModeStyle: "wake-word", // "wake-word" | "always-on"
-  audioCues: true,             // beep on wake / start of new turn
+  voiceModeStyle: "wake-word",
+  audioCues: true,
+  silenceThreshold: 0.06, // 0.02 (very sensitive) → 0.20 (only loud speech)
 };
 
 function loadSettings() {
@@ -104,6 +105,7 @@ export default function JarvisHome() {
     silenceMs: 1800,
     minMs: 700,
     maxMs: 5 * 60 * 1000,
+    silenceThreshold: settings.silenceThreshold,
   });
 
   // Wake word — only used when voiceModeStyle === "wake-word".

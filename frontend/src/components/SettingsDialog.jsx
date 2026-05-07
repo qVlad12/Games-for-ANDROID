@@ -6,6 +6,7 @@ import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Switch } from "../components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
+import { Slider } from "../components/ui/slider";
 
 const MODELS = [
   { provider: "openai", id: "gpt-5.2", label: "GPT-5.2 (vision)" },
@@ -170,6 +171,30 @@ export function SettingsDialog({ open, onOpenChange, settings, onSave }) {
               onCheckedChange={(v) => setField("audioCues", v)}
               data-testid="settings-audio-cues"
             />
+          </div>
+
+          <div className="space-y-2 rounded-md border border-white/10 px-3 py-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-sm text-white">Silence sensitivity</div>
+                <div className="text-xs text-zinc-500">Lower = picks up quieter mics; Higher = ignores background noise</div>
+              </div>
+              <span className="font-mono text-xs text-[#FFD60A]" data-testid="settings-silence-threshold-value">
+                {(local.silenceThreshold ?? 0.06).toFixed(2)}
+              </span>
+            </div>
+            <Slider
+              min={0.02}
+              max={0.20}
+              step={0.01}
+              value={[local.silenceThreshold ?? 0.06]}
+              onValueChange={(v) => setField("silenceThreshold", v[0])}
+              data-testid="settings-silence-threshold"
+            />
+            <div className="flex justify-between text-[10px] font-mono text-zinc-600">
+              <span>QUIET MIC</span>
+              <span>LOUD ENV</span>
+            </div>
           </div>
 
           <div className="flex items-center justify-between rounded-md border border-white/10 px-3 py-2">

@@ -108,7 +108,13 @@ VOICE_AWARE_INSTRUCTION = (
     "  [VOICE]: a short natural-sounding spoken summary (1-3 sentences).\n"
     "  [DETAIL]: full markdown answer with code blocks, lists, math.\n"
     "- For very simple answers, just give a short reply (no [VOICE]/[DETAIL] split).\n"
-    "- Code blocks must use markdown ```lang fences. Math may use $$ blocks.\n"
+    "- Code blocks must use markdown ```lang fences.\n"
+    "\nMATH FORMATTING RULES (STRICT — the UI uses KaTeX):\n"
+    "- Use `$...$` for inline math and `$$...$$` for display math. Never use bare brackets like `[ ... ]` for math.\n"
+    "- Do NOT mix dollar signs inside `\\left ... \\right` delimiters. Use `\\left( ... \\right)` or `\\left[ ... \\right]` — never `\\left$ ... \\right$`.\n"
+    "- Quote derivative marks AROUND the math, not inside delimiters: write `\\left(\\frac{u}{v}\\right)' = \\frac{u'v-uv'}{v^2}` — the prime stays outside `\\right)`.\n"
+    "- Avoid `\\begin{align}` blocks; prefer separate `$$ ... $$` lines for each step.\n"
+    "- Romanian/other-language math instructions are fine — keep variables and operators in standard LaTeX.\n"
 )
 
 def build_system_prompt(personality: str, custom: Optional[str], memories: Optional[List[str]]) -> str:

@@ -2,12 +2,14 @@
 // Returns: start(), stop() (returns Blob), level (0..1), recording, error, supported, requestPermission()
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export function useVoiceRecorder({ onStop, silenceMs = 1500, minMs = 600, maxMs = 30000 } = {}) {
+export function useVoiceRecorder({ onStop, silenceMs = 1500, minMs = 600, maxMs = 30000, silenceThreshold = 0.06 } = {}) {
   const [supported, setSupported] = useState(false);
   const [recording, setRecording] = useState(false);
   const [level, setLevel] = useState(0);
   const [error, setError] = useState(null);
   const [permission, setPermission] = useState("unknown");
+  const thresholdRef = useRef(silenceThreshold);
+  useEffect(() => { thresholdRef.current = silenceThreshold; }, [silenceThreshold]);
 
   const streamRef = useRef(null);
   const mediaRecRef = useRef(null);
@@ -103,7 +105,7 @@ export function useVoiceRecorder({ onStop, silenceMs = 1500, minMs = 600, maxMs 
     setLevel(smoothed);
 
     const now = Date.now();
-    if (smoothed > 0.06) lastVoiceAtRef.current = now;
+    if (smoothed > thresholdRef.current) lastVoiceAtRef.current = now;
 
     // Silence auto-stop
     if (silenceMs && !stoppedRef.current) {
